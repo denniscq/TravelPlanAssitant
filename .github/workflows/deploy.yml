@@ -1,21 +1,28 @@
 # =============================================================================
 # GitOps deployment pipeline for TravelPlanAssistant.
 #
-# Trigger: push to `main`.
+# Trigger: push to `main` (and manual dispatch).
 # Flow:
 #   1. test-and-build (CI gate): npm ci -> test -> tsc -> next build
-#   2. deploy: SSH to the Aliyun server, pull main, build, pm2 reload
+#   2. deploy: the GitHub runner rsyncs the checkout to the server over SSH,
+#      then runs deploy/deploy.sh on the server (install, build, reload tpa,
+#      health check, nginx sync).
+#
+# The server never contacts github.com: code is pushed from the runner, so the
+# deployment does not depend on the server's network path to GitHub.
 #
 # Required GitHub Secrets (repo Settings -> Secrets and variables -> Actions):
-#   ALIYUN_HOST      - server public IP
-#   ALIYUN_USER      - deploy user (e.g. "deploy")
-#   ALIYUN_SSH_KEY   - private SSH key of the deploy user (no passphrase)
+#   ALIYUN_HOST            - server public IP
+#   ALIYUN_USER            - deploy user (e.g. "deploy")
+#   ALIYUN_SSH_KEY         - private SSH key of the deploy user (no passphrase)
+#   ALIYUN_SSH_KNOWN_HOSTS - output of `ssh-keyscan -H <ALIYUN_HOST>`
 # =============================================================================
 name: Deploy to Aliyun
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 # Prevent overlapping deployments (queue, do not cancel in-flight deploys)
 concurrency:
@@ -66,18 +73,45 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.ALIYUN_HOST }}
-          username: ${{ secrets.ALIYUN_USER }}
-          key: ${{ secrets.ALIYUN_SSH_KEY }}
-          command_timeout: 20m
-          script: |
-            set -e
-            # Pull the latest repo first so the freshly-updated deploy.sh
-            # (if it changed in this push) is the one that executes.
-            cd /var/www/travel-plan-assistant
-            git fetch origin main
-            git reset --hard origin/main
-            bash deploy/deploy.sh
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.ALIYUN_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.ALIYUN_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Sync checkout to server
+        env:
+          SSH_HOST: ${{ secrets.ALIYUN_HOST }}
+          SSH_USER: ${{ secrets.ALIYUN_USER }}
+        run: |
+          rsync -az --delete \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            --exclude 'node_modules/' \
+            --exclude '.next/' \
+            --exclude '.env' \
+            --exclude '.env.local*' \
+            --exclude '.env.*.local' \
+            --exclude 'logs/' \
+            --exclude 'docs/' \
+            --exclude 'coverage/' \
+            --exclude '.superpowers-memory/' \
+            --exclude '.agents/' \
+            --exclude '.claude/' \
+            --exclude '.trae/' \
+            --exclude '.codegraph/' \
+            -e "ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes" \
+            ./ "${SSH_USER}@${SSH_HOST}:/var/www/travel-plan-assistant/"
+
+      - name: Deploy on server
+        env:
+          SSH_HOST: ${{ secrets.ALIYUN_HOST }}
+          SSH_USER: ${{ secrets.ALIYUN_USER }}
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes "${SSH_USER}@${SSH_HOST}" \
+            "cd /var/www/travel-plan-assistant && bash deploy/deploy.sh"
