@@ -31,6 +31,11 @@ fail() {
   exit 1
 }
 
+# Serialize PM2 changes across all apps on this server (Travel + WoPay).
+DEPLOY_LOCK_FILE="${DEPLOY_LOCK_FILE:-/tmp/www-deploy.lock}"
+exec 9>"${DEPLOY_LOCK_FILE}" || fail "Cannot open deploy lock ${DEPLOY_LOCK_FILE}"
+flock -w 600 9 || fail "Timed out waiting for deploy lock ${DEPLOY_LOCK_FILE}"
+
 # -----------------------------------------------------------------------------
 # 0. Sanity checks
 # -----------------------------------------------------------------------------
@@ -90,16 +95,12 @@ fi
 # -----------------------------------------------------------------------------
 log "Ensuring PM2 app '${PM2_APP_NAME}' is running ..."
 
-# PM2 reload semantics:
-#   - `pm2 reload` re-runs the app process (zero-downtime) but keeps the
-#     daemon's cached parse of ecosystem.config.js. Changes to the JS file
-#     itself (new functions, new fields) won't take effect.
-#   - `pm2 kill` followed by `pm2 start` reloads everything from scratch.
-# We always do a fresh start here to guarantee the new ecosystem.config.js
-# is parsed. This costs ~1 second of downtime, which is acceptable for the
-# deploy cadence we have.
-pm2 kill >/dev/null 2>&1 || true
-pm2 start ecosystem.config.js
+# Only touch the `tpa` app. The PM2 daemon is shared with other apps on this
+# server (e.g. WoPay), so never use `pm2 kill` here; it would stop apps owned
+# by other projects and overwrite their entries on `pm2 save`.
+# `startOrReload` parses the current ecosystem.config.js and applies it to the
+# selected app only.
+pm2 startOrReload ecosystem.config.js --only "${PM2_APP_NAME}" --update-env
 pm2 save
 
 # -----------------------------------------------------------------------------

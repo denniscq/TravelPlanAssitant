@@ -3,7 +3,7 @@
 # setup-server.sh - Idempotent bootstrap for the Aliyun lightweight server.
 #
 # What it installs / configures:
-#   - Node.js 20 LTS (NodeSource) + npm
+#   - Node.js 26 LTS (NodeSource) + npm
 #   - PM2 (global) with systemd startup integration for the `deploy` user
 #   - Nginx (systemd enabled)
 #   - Certbot (Let's Encrypt client)
@@ -24,7 +24,7 @@ set -euo pipefail
 DEPLOY_USER="${DEPLOY_USER:-deploy}"
 APP_DIR="${APP_DIR:-/var/www/travel-plan-assistant}"
 REPO_URL="${REPO_URL:-https://github.com/denniscq/TravelPlanAssitant.git}"
-NODE_MAJOR="20"
+NODE_MAJOR="26"
 
 log() {
   printf '\033[1;34m[setup]\033[0m %s\n' "$*"
@@ -38,16 +38,21 @@ need_root() {
 }
 
 # -----------------------------------------------------------------------------
-# 1. System packages + Node.js 20 LTS
+# 1. System packages + Node.js 26 LTS
 # -----------------------------------------------------------------------------
 install_node() {
-  log "Installing Node.js ${NODE_MAJOR} LTS (NodeSource)..."
-
-  if ! command -v node >/dev/null 2>&1; then
-    curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
+  local current_major=""
+  if command -v node >/dev/null 2>&1; then
+    current_major="$(node --version | sed -E 's/^v([0-9]+).*/\1/')"
   fi
 
-  apt-get install -y nodejs
+  if [[ "${current_major}" != "${NODE_MAJOR}" ]]; then
+    log "Installing Node.js ${NODE_MAJOR} LTS (NodeSource)..."
+    curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash -
+    apt-get install -y nodejs
+  else
+    log "Node.js ${NODE_MAJOR} already installed: $(node --version)"
+  fi
 
   log "node: $(node --version), npm: $(npm --version)"
 }
